@@ -1,0 +1,11 @@
+*.pem
+__pycache__/
+*.pyc
+license.json
+private-key.txt
+venv/
+build/
+dist/
+*.spec
+issued/
+incoming/
