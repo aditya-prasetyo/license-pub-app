@@ -1,0 +1,9 @@
+{% include "web/customer_detail.html" %}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  const main = document.querySelector("main.card");
+  const section = document.createElement("section");
+  section.innerHTML = '<h3>Hapus Lisensi</h3><p class="muted">Tindakan ini menghapus registry dan seluruh arsip penerbit untuk lisensi ini. File yang sudah dipasang pelanggan tidak dapat dicabut jarak jauh.</p><form method="post" action="{{ url_for("delete_customer_license", license_id=customer.license_id) }}"><label>Ketik License ID untuk konfirmasi: <strong>{{ customer.license_id }}</strong></label><input name="confirmation" autocomplete="off" required><button class="danger" type="submit">Hapus Lisensi Permanen</button></form>';
+  main.appendChild(section);
+});
+</script>

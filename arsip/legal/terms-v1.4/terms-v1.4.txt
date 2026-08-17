@@ -1,0 +1,70 @@
+SYARAT DAN KETENTUAN ACCOUNTING SOFT
+
+BAB I - KETENTUAN UMUM
+
+1.1 Penerbit dan Pelanggan
+Accounting Soft disediakan oleh Aditya Prasetyo Budiarso, berdomisili di Kebumen (Penerbit). Pelanggan adalah orang atau badan yang membeli atau menerima hak penggunaan sah.
+
+1.2 Ruang Lingkup
+Ketentuan ini mengatur aplikasi, file lisensi, renewal, recovery password, dukungan, dan pembaruan.
+
+BAB II - LISENSI, AKTIVASI, DAN PERPINDAHAN PERANGKAT
+
+2.1 Pembelian Satu Kali
+Lisensi diperoleh melalui pembelian satu kali dan bukan subscription. Penggunaan aplikasi memerlukan aktivasi tahunan tanpa biaya renewal, sepanjang Pelanggan mematuhi Ketentuan ini.
+
+2.2 Batas Perangkat
+Satu lisensi berlaku untuk satu perangkat aktif yang terdaftar melalui Device ID.
+
+2.3 Renewal Aktivasi
+Penerbit menerbitkan file renewal aktivasi tahunan tanpa biaya berlangganan, kecuali dinyatakan lain secara tertulis.
+
+2.4 Perpindahan Perangkat
+Karena Device ID berubah, Pelanggan wajib meminta file lisensi terbaru kepada Penerbit saat berpindah perangkat. Perangkat lama tidak menerima renewal berikutnya dan dapat tetap berjalan sampai periode aktivasi yang telah diterbitkan berakhir.
+
+BAB III - PENGGUNAAN DAN LARANGAN
+
+3.1 Penggunaan
+Pelanggan boleh menggunakan aplikasi untuk kebutuhan administrasi dan akuntansi internal sesuai edisi lisensinya.
+
+3.2 Edisi Basic dan Standard
+Kedua edisi memperoleh fitur pembukuan inti, keamanan, backup, serta export dan import data. Edisi Basic menampilkan footer identitas Accounting Soft pada setiap export PDF dan hanya mendukung export buku tabungan satu pihak per file. Edisi Standard tidak menampilkan footer tersebut dan mendukung export massal buku tabungan dalam satu file ZIP. Logo, kop surat, nama organisasi, dan branding dokumen tetap tersedia pada kedua edisi.
+
+3.3 Larangan
+Pelanggan dilarang merekayasa balik, memodifikasi mekanisme lisensi, memalsukan signature, membagikan file lisensi atau recovery, menjual kembali, atau membuat produk turunan tanpa izin tertulis Penerbit.
+
+BAB IV - DATA, KEAMANAN, DAN PEMULIHAN PASSWORD
+
+4.1 Data dan Backup
+Data transaksi, dokumen bukti, dan database menjadi tanggung jawab Pelanggan. Pelanggan wajib membuat backup berkala. Berakhirnya aktivasi tidak menghapus database Pelanggan.
+
+4.2 Keamanan Akun
+Pelanggan wajib menjaga password administrator dan membatasi akses komputer serta folder data aplikasi.
+
+4.3 Dukungan dan Retensi Data
+Database atau dokumen hanya dikirim kepada Penerbit secara sukarela untuk dukungan. Data tersebut hanya digunakan untuk menangani permintaan dan dihapus paling lambat 30 hari setelah tiket selesai, kecuali diwajibkan hukum.
+
+4.4 Pemulihan Password
+File recovery diterbitkan setelah verifikasi, terikat pada lisensi dan perangkat, serta hanya dapat digunakan satu kali. Pemulihan password tidak memperpanjang aktivasi.
+
+BAB V - JAMINAN KELAYAKAN TEKNIS DAN KELUHAN
+
+5.1 Jaminan Satu Tahun
+Selama 1 tahun sejak pembelian, apabila aplikasi tidak dapat diaktifkan atau dijalankan pada perangkat yang memenuhi persyaratan dan masalah terbukti berasal dari aplikasi, Penerbit akan mengupayakan perbaikan, patch, pemindahan lisensi, atau lisensi pengganti.
+
+5.2 Pengecualian dan Keluhan
+Jaminan tidak berlaku untuk perangkat rusak, malware, sistem operasi tidak didukung, modifikasi aplikasi, atau kesalahan penggunaan. Keluhan disampaikan ke adityaprasetyo.b17@gmail.com.
+
+5.3 Refund
+Tidak ada refund sukarela. Ketentuan ini tidak mengurangi hak Pelanggan yang diwajibkan peraturan perundang-undangan.
+
+BAB VI - KEKAYAAN INTELEKTUAL, TANGGUNG JAWAB, DAN PENUTUP
+
+6.1 Kekayaan Intelektual
+Hak cipta, merek, kode program, desain, dokumentasi, dan mekanisme lisensi tetap milik Penerbit atau pemberi lisensinya.
+
+6.2 Batasan Tanggung Jawab
+Sejauh diizinkan hukum, Penerbit tidak bertanggung jawab atas kerugian akibat kesalahan input, tidak tersedianya backup, kerusakan perangkat, malware, kehilangan data, gangguan sistem operasi, atau penggunaan yang bertentangan dengan petunjuk.
+
+6.3 Hukum dan Persetujuan
+Ketentuan ini tunduk pada hukum Republik Indonesia. Perselisihan diselesaikan terlebih dahulu melalui musyawarah. Dengan memilih Setujui dan Aktifkan Lisensi atau Setujui dan Perbarui Aktivasi, Pelanggan menyatakan telah membaca, memahami, dan menyetujui Ketentuan ini.

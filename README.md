@@ -2,25 +2,59 @@
 
 Tool internal untuk menerbitkan lisensi offline aplikasi **accounting-soft**.
 
-## Aplikasi GUI Windows
+## Skema lisensi
 
-Jalankan langsung dari source:
+Lisensi menggunakan skema **Perpetual dengan Aktivasi Tahunan**: pembelian satu
+kali, sedangkan file aktivasi berlaku satu tahun dengan masa tenggang 30 hari.
+Renewal gratis hanya diterbitkan untuk perangkat terakhir yang terdaftar.
 
-```powershell
-python issuer_app.py
+Registry pelanggan, kontak, perangkat aktif, dan audit penerbitan tersimpan lokal
+di `<folder arsip>/data/issuer.db`. Backup database dan private key tersebut; jangan
+kirimkan kepada pelanggan atau memasukkannya ke Git.
+
+Gunakan **Terbitkan Aktivasi** untuk pelanggan baru dan isi kontak verifikasi.
+Gunakan **Renewal / Pindah Device** dengan License ID yang sama; kosongkan Device ID
+untuk perangkat yang sama atau isi Device ID baru untuk perpindahan. Lisensi lama
+akan diimpor ke registry saat pertama kali direnewal.
+
+## Dashboard browser lokal
+
+Penerbit Lisensi adalah aplikasi Flask lokal yang berjalan pada
+`http://127.0.0.1:5100` dan membukanya pada browser default. Tidak ada EXE,
+installer, maupun proses build. Jalankan `start_license_issuer.bat`; skrip akan
+membuat `venv` dan memasang dependency saat penggunaan pertama. Aplikasi hanya
+mendengarkan `127.0.0.1`, bukan jaringan publik.
+
+Di Linux, jalankan:
+
+```bash
+chmod +x start_license_issuer.sh
+./start_license_issuer.sh
 ```
 
-Atau buat executable Windows dengan `build_windows.bat`, lalu gunakan:
+Pada penggunaan pertama, dashboard meminta pembuatan password admin. Dashboard
+menyediakan penerbitan Aktivasi, Renewal/Pindah Device, Recovery Password, serta
+**Periksa Lisensi Sekarang** dan pengaturan startup Windows. Snapshot Syarat dan
+Ketentuan tersimpan di `%LOCALAPPDATA%\AccountingSoftLicenseIssuer\legal\terms-v1.2`
+dalam format TXT, SHA-256, manifest, dan PDF; versi/hash tersebut ikut ditandatangani
+pada setiap aktivasi dan renewal.
+Database, konfigurasi, serta log disimpan di
+`%LOCALAPPDATA%\AccountingSoftLicenseIssuer`. Registry serta arsip pelanggan lama
+langsung terbaca.
 
-```text
-dist\AccountingSoftLicenseIssuer.exe
-```
+Integrasi Gmail masih memerlukan OAuth Client dari Google. Dashboard sudah
+menyiapkan monitoring renewal; jangan menyimpan `client_secret.json` atau token
+Gmail ke Git.
 
-Aplikasi menyediakan tiga menu:
+## Menerbitkan Lisensi melalui Browser
 
-- **Terbitkan Aktivasi** untuk membuat lisensi pelanggan baru.
-- **Recovery Password** untuk memverifikasi file aktivasi yang dikirim pelanggan dan membuat recovery baru.
-- **Arsip Lisensi** untuk melihat lisensi dan jumlah recovery yang pernah diterbitkan.
+1. Jalankan `start_license_issuer.bat`.
+2. Browser membuka `http://127.0.0.1:5100`.
+3. Buat password dashboard pada penggunaan pertama.
+4. Masukkan path private key dan passwordnya hanya saat menerbitkan file; keduanya tidak disimpan.
+5. Klik **Terbitkan & Unduh JSON**, **Terbitkan & Unduh Renewal**, atau **Terbitkan & Unduh Recovery**.
+   Renewal membuka halaman untuk mengunduh JSON dan menyiapkan draf Gmail. Tombol
+   **Unduh Syarat & Ketentuan v1.2 (PDF)** tersedia pada dashboard.
 
 Arsip default berada di `%LOCALAPPDATA%\AccountingSoftLicenseIssuer\issued`. Setiap lisensi
 memiliki satu `activation.json`, sementara setiap permintaan reset menghasilkan file baru:
@@ -57,6 +91,8 @@ python tools/issue_license.py
 ```
 
 Tool akan menanyakan lokasi private key, nama pelanggan, Device ID, edisi, masa dukungan, dan nama file output. Kirim file JSON hasilnya kepada pelanggan untuk dipasang melalui halaman Aktivasi.
+Tool terminal juga menghasilkan format aktivasi tahunan yang mengikat versi serta hash
+Syarat dan Ketentuan saat ini.
 
 Argumen tetap tersedia bila Anda ingin otomasi, misalnya `--private-key`, `--customer`, `--device-id`, dan `--output`.
 

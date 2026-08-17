@@ -4,13 +4,17 @@ import base64
 import getpass
 import json
 import re
+import sys
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from cryptography.hazmat.primitives import serialization
 
 from license_format import APP_ID, canonical_payload
+from terms_document import TERMS_VERSION, terms_hash
 
 parser = argparse.ArgumentParser(description="Terbitkan lisensi offline accounting-soft.")
 parser.add_argument("--private-key", help="Lokasi private key PEM")
@@ -48,6 +52,8 @@ args.private_key = prompt_required("Lokasi private key", args.private_key)
 args.customer = prompt_required("Nama pelanggan/organisasi", args.customer)
 args.device_id = prompt_required("Device ID", args.device_id).upper()
 args.edition = prompt_required("Edisi lisensi", args.edition)
+if args.edition not in {"Basic", "Standard"}:
+    raise SystemExit("Edisi lisensi harus Basic atau Standard.")
 support_until = input(f"Dukungan hingga YYYY-MM-DD (kosongkan bila tidak ada) [{args.support_until or ''}]: ").strip()
 args.support_until = support_until or args.support_until or None
 if args.support_until:
@@ -75,6 +81,23 @@ if args.reset_admin_password:
         "expires_at": (
             datetime.now(timezone.utc) + timedelta(hours=args.reset_valid_hours)
         ).isoformat().replace("+00:00", "Z"),
+    })
+else:
+    start = date.today()
+    try:
+        end = start.replace(year=start.year + 1)
+    except ValueError:
+        end = start.replace(year=start.year + 1, day=28)
+    license_data.update({
+        "format_version": 2,
+        "license_type": "perpetual",
+        "valid_from": start.isoformat(),
+        "expires_at": end.isoformat(),
+        "grace_until": (end + timedelta(days=30)).isoformat(),
+        "activation_sequence": 1,
+        "previous_device_id": None,
+        "terms_version": TERMS_VERSION,
+        "terms_hash": terms_hash(),
     })
 license_data["signature"] = base64.b64encode(private_key.sign(canonical_payload(license_data))).decode("ascii")
 Path(args.output).write_text(json.dumps(license_data, indent=2, ensure_ascii=False), encoding="utf-8")

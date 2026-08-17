@@ -1,0 +1,14 @@
+# Konfigurasi License Soft. Untuk production, ubah data_dir ke folder data yang
+# aman dan hanya dapat diakses penerbit. Password dashboard disimpan sebagai hash
+# pada data_dir/data/server-config.json; private key tidak pernah disimpan di sini.
+
+[app]
+mode = "development"
+host = "127.0.0.1"
+port = 5100
+
+[storage]
+data_dir = "F:/Coding/license-accounting-soft/instance"
+
+[security]
+credentials_file = "data/server-config.json"
