@@ -1,12 +1,17 @@
+import base64
 import json
+from datetime import date, timedelta
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from tools.license_format import canonical_payload
+
 from issuer_service import (
     archive_activation, archive_recovery, issue_activation, issue_recovery,
-    issue_correction, issue_renewal, list_licenses, validate_activation, register_activation,
-    delete_license, get_customer, void_license,
+    issue_correction, issue_manifest_token_refresh, issue_renewal, list_licenses, validate_activation, register_activation,
+    archive_signed_license_manifest, build_signed_license_manifest, delete_license, get_customer,
+    license_reference, list_license_history, register_signing_key, void_license,
 )
 
 
@@ -53,14 +58,85 @@ def test_file_yang_signature_nya_diubah_ditolak():
         validate_activation(data, key.public_key())
 
 
-def test_lisensi_perpetual_memiliki_aktivasi_tahunan():
+def test_lisensi_perpetual_mempertahankan_field_aktivasi_legacy():
     key = Ed25519PrivateKey.generate()
     data = issue_activation(key, "Pelanggan", "DEVICE", valid_from="2026-01-01", expires_at="2026-12-31")
     assert data["license_type"] == "perpetual"
-    assert data["format_version"] == 2
+    assert data["format_version"] == 3
     assert data["grace_until"] == "2027-01-30"
     assert data["activation_sequence"] == 1
     validate_activation(data, key.public_key())
+
+
+def test_lisensi_v3_memisahkan_hak_perpetual_dan_token_aktivasi():
+    key = Ed25519PrivateKey.generate()
+    data = issue_activation(
+        key, "Pelanggan", "DEVICE-V3", valid_from="2026-01-01", expires_at="2027-01-01",
+        issuer_key_id="license-soft-pc",
+    )
+
+    assert data["format_version"] == 3
+    assert data["license_type"] == "perpetual"  # kompatibilitas paket lama
+    assert data["entitlement_type"] == "perpetual"
+    assert data["entitlement_expires_at"] is None
+    assert data["activation_valid_until"] == "2026-01-31"
+    assert data["activation_grace_until"] == "2026-03-02"
+    assert data["device_ref"].startswith("sha256:")
+    assert data["issuer_key_id"] == "license-soft-pc"
+    validate_activation(data, key.public_key())
+
+
+def test_lisensi_v3_menolak_device_ref_yang_tidak_cocok():
+    key = Ed25519PrivateKey.generate()
+    data = issue_activation(key, "Pelanggan", "DEVICE-V3")
+    data["device_ref"] = "sha256:palsu"
+    signed = key.sign(__import__("tools.license_format", fromlist=["canonical_payload"]).canonical_payload(data))
+    data["signature"] = __import__("base64").b64encode(signed).decode("ascii")
+    with pytest.raises(ValueError, match="Referensi perangkat"):
+        validate_activation(data, key.public_key())
+
+
+def test_keyring_mencatat_public_key_dan_audit_key_id_penerbit(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    item = register_signing_key(tmp_path, "license-soft-pc", key)
+    assert item["fingerprint"].startswith("sha256:")
+    assert "BEGIN PUBLIC KEY" in item["public_key_pem"]
+
+    data = issue_activation(key, "Pelanggan", "DEVICE-KEY", issuer_key_id="license-soft-pc")
+    register_activation(tmp_path, data, email="owner@example.test")
+    history = list_license_history(tmp_path, data["license_id"])
+    assert history[0]["issuer_key_id"] == "license-soft-pc"
+
+
+def test_keyring_menolak_key_lain_pada_key_id_yang_sama(tmp_path):
+    register_signing_key(tmp_path, "license-soft-pc", Ed25519PrivateKey.generate())
+    with pytest.raises(ValueError, match="public key lain"):
+        register_signing_key(tmp_path, "license-soft-pc", Ed25519PrivateKey.generate())
+
+
+def test_manifest_signed_tidak_memuat_pii_dan_revision_naik(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    activation = issue_activation(key, "Nama Panti Tidak Boleh Publik", "DEVICE-MANIFEST", issuer_key_id="license-soft-pc")
+    archive_activation(activation, tmp_path)
+    register_activation(tmp_path, activation, email="rahasia@example.test", phone="08123456789")
+
+    manifest, signature = build_signed_license_manifest(key, tmp_path, "license-soft-pc")
+    key.public_key().verify(base64.b64decode(signature), canonical_payload(manifest))
+    assert manifest["licenses"] == [{
+        "license_ref": license_reference(activation["license_id"]), "edition": "Standard", "status": "VALID",
+        "revision": 1, "device_ref": activation["device_ref"], "entitlement_type": "perpetual",
+        "entitlement_expires_at": None,
+    }]
+    assert manifest["version"] == 3
+    assert manifest["validation_policy"] == {
+        "mode": "client-online-check-30d-v1", "valid_days": 30, "grace_days": 30,
+    }
+    assert "Nama Panti" not in json.dumps(manifest)
+    folder = archive_signed_license_manifest(tmp_path, manifest, signature)
+    assert (folder / "license-manifest.sig").read_text(encoding="ascii").strip() == signature
+
+    second, _ = build_signed_license_manifest(key, tmp_path, "license-soft-pc")
+    assert second["revision"] == 2
 
 
 def test_renewal_dan_pindah_device_mempertahankan_license_id(tmp_path):

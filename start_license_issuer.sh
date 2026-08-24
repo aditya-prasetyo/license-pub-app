@@ -4,11 +4,16 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-if [ ! -x "venv/bin/python" ]; then
+if [ -x "venv/Scripts/python.exe" ]; then
+  PYTHON_BIN="venv/Scripts/python.exe"
+elif [ -x "venv/bin/python" ]; then
+  PYTHON_BIN="venv/bin/python"
+else
   python3 -m venv venv
-  venv/bin/python -m pip install -r requirements.txt
+  PYTHON_BIN="venv/bin/python"
+  "$PYTHON_BIN" -m pip install -r requirements.txt
 fi
 
 echo "License Soft berjalan secara interaktif."
 echo "Buka http://127.0.0.1:5100 dan tekan Ctrl+C untuk menghentikan server."
-exec venv/bin/python issuer_server.py
+exec "$PYTHON_BIN" issuer_server.py

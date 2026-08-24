@@ -16,11 +16,13 @@ from flask import Flask, current_app, flash, redirect, render_template, request,
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from issuer_service import (
-    archive_activation, archive_attachments, archive_recovery, authorize_recovery, delete_license, get_customer, issue_activation,
-    get_active_customer_by_device, issue_correction, issue_recovery, issue_renewal, list_customers,
+    archive_activation, archive_attachments, archive_recovery, archive_signed_license_manifest, authorize_recovery,
+    build_signed_license_manifest, delete_license, get_customer, issue_activation,
+    get_active_customer_by_device, issue_correction, issue_manifest_token_refresh, issue_recovery, issue_renewal, list_customers,
     list_license_attachments, list_license_history, load_private_key, read_json, register_activation,
-    safe_name, validate_activation, void_license,
+    safe_name, validate_activation, void_license, mark_manifest_published, manifest_publication_status,
 )
+from tools.github_release_cli import github_cli_ready, publish_manifest
 from terms_document import (
     TERMS_VERSION, ensure_terms_archive, get_terms_archive, import_terms_text, list_terms_archives,
 )
@@ -45,7 +47,10 @@ def load_runtime_config():
     pernah disimpan dalam TOML maupun konfigurasi server.
     """
     default_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / DATA_DIRECTORY_NAME
-    values = {"mode": "production", "host": "127.0.0.1", "port": 5100, "data_dir": default_dir}
+    values = {
+        "mode": "production", "host": "127.0.0.1", "port": 5100, "data_dir": default_dir,
+        "issuer_key_id": "license-soft-default", "github_repository": "",
+    }
     path = config_path()
     if not path.is_file():
         return values
@@ -56,11 +61,15 @@ def load_runtime_config():
         raise RuntimeError(f"Konfigurasi License Soft tidak dapat dibaca: {path}") from exc
     app_config = config.get("app", {})
     storage_config = config.get("storage", {})
+    signing_config = config.get("signing", {})
+    github_config = config.get("github", {})
     values["mode"] = str(app_config.get("mode", values["mode"]))
     values["host"] = str(app_config.get("host", values["host"]))
     values["port"] = int(app_config.get("port", values["port"]))
     data_dir = Path(str(storage_config.get("data_dir", values["data_dir"]))).expanduser()
     values["data_dir"] = (path.parent / data_dir).resolve() if not data_dir.is_absolute() else data_dir.resolve()
+    values["issuer_key_id"] = str(signing_config.get("key_id", "license-soft-default"))
+    values["github_repository"] = str(github_config.get("repository", "")).strip()
     return values
 
 
@@ -134,6 +143,10 @@ def _private_key_from_form():
         raise ValueError("Lokasi private key PEM wajib diisi.")
     key = load_private_key(path, password)
     _remember_private_key_path(current_app.config["ARCHIVE_ROOT"], path)
+    from issuer_service import register_signing_key
+    register_signing_key(
+        current_app.config["ARCHIVE_ROOT"], current_app.config["ISSUER_KEY_ID"], key,
+    )
     return key
 
 
@@ -160,14 +173,14 @@ def _activation_from_upload(uploaded):
 def _renewal_gmail_url(email, data):
     """Buat draf Gmail; browser tidak mengizinkan lampiran file otomatis."""
     filename = f"license-{safe_name(data['customer_name'])}-periode-{data['activation_sequence']}.json"
-    subject = f"Perpanjangan Lisensi Accounting Soft — {data['license_id']}"
+    subject = f"Perpanjangan Lisensi BAYANA Nirlaba — {data['license_id']}"
     body = (
         f"Yth. {data['customer_name']},\n\n"
-        "Berikut kami kirimkan file perpanjangan lisensi Accounting Soft. "
+        "Berikut kami kirimkan file perpanjangan lisensi BAYANA Nirlaba. "
         f"Lisensi berlaku hingga {data['expires_at']}.\n\n"
         f"Silakan unduh dan pasang file {filename} melalui halaman Aktivasi Lisensi di aplikasi.\n\n"
         "Terima kasih.\n"
-        "Penerbit Lisensi Accounting Soft"
+        "Penerbit Lisensi BAYANA Nirlaba"
     )
     return "https://mail.google.com/mail/?" + urlencode({
         "view": "cm", "fs": "1", "to": email, "su": subject, "body": body,
@@ -179,7 +192,11 @@ def create_web_app(data_dir=None):
     terms_archive = ensure_terms_archive(archive_root)
     config = _load_config(archive_root)
     app = Flask(__name__)
-    app.config.update(SECRET_KEY=config["secret_key"], ARCHIVE_ROOT=archive_root, MAX_CONTENT_LENGTH=50 * 1024 * 1024)
+    runtime = load_runtime_config()
+    app.config.update(
+        SECRET_KEY=config["secret_key"], ARCHIVE_ROOT=archive_root, MAX_CONTENT_LENGTH=50 * 1024 * 1024,
+        ISSUER_KEY_ID=runtime["issuer_key_id"], GITHUB_REPOSITORY=runtime["github_repository"],
+    )
 
     @app.after_request
     def log_browser_request(response):
@@ -338,6 +355,9 @@ def create_web_app(data_dir=None):
             terms_list=list_terms_archives(archive_root), search=search, status_filter=status,
             customer_page=page, customer_total_pages=total_pages,
             private_key_paths=_load_config(archive_root).get("private_key_path_history", []),
+            github_repository=current_app.config.get("GITHUB_REPOSITORY", ""),
+            github_cli_ready=github_cli_ready(),
+            manifest_status=manifest_publication_status(archive_root),
         )
 
     @app.post("/settings/private-key-history/clear")
@@ -443,7 +463,7 @@ def create_web_app(data_dir=None):
     @login_required
     def download_terms_pdf():
         return send_file(terms_archive["pdf"], as_attachment=True,
-                         download_name=f"Syarat-dan-Ketentuan-Accounting-Soft-v{TERMS_VERSION}.pdf",
+                         download_name=f"Syarat-dan-Ketentuan-Lisensi-BAYANA-Nirlaba-v{TERMS_VERSION}.pdf",
                          mimetype="application/pdf")
 
     @app.post("/check")
@@ -453,12 +473,59 @@ def create_web_app(data_dir=None):
         flash(f"Pemeriksaan selesai: {summary['due_90']} mendekati jatuh tempo, {summary['expired']} kedaluwarsa.", "success")
         return redirect(url_for("dashboard"))
 
+    @app.post("/manifest/publish")
+    @login_required
+    def publish_manifest_from_dashboard():
+        """Buat revision baru lalu publikasikan memakai sesi GitHub CLI lokal."""
+        try:
+            if request.form.get("confirmed") != "yes":
+                raise ValueError("Centang konfirmasi setelah memeriksa ringkasan publikasi manifest.")
+            repository = current_app.config.get("GITHUB_REPOSITORY", "").strip()
+            if not repository:
+                raise ValueError("Repository GitHub manifest belum diatur pada license-soft.toml.")
+            if not github_cli_ready():
+                raise ValueError(
+                    "GitHub CLI belum siap. Jalankan 'gh auth login' pada perangkat penerbit, "
+                    "lalu buka ulang License Soft."
+                )
+            key = _private_key_from_form()
+            manifest, signature = build_signed_license_manifest(
+                key, archive_root, current_app.config["ISSUER_KEY_ID"], request.form.get("terms_version") or None,
+            )
+            folder = archive_signed_license_manifest(archive_root, manifest, signature)
+            tag = f"manifest-r{manifest['revision']:06d}"
+            release_url = publish_manifest(
+                repository, tag, "Manifest Lisensi BAYANA",
+                folder / "license-manifest.json", folder / "license-manifest.sig",
+                sorted(folder.glob("terms-v*.txt")) + sorted(folder.glob("terms-v*.pdf")),
+            )
+            mark_manifest_published(archive_root, manifest, release_url)
+            flash(
+                f"Manifest revision {manifest['revision']:06d} dipublikasikan. Release: {release_url}",
+                "success",
+            )
+        except Exception as exc:
+            flash(str(exc), "danger")
+        return redirect(url_for("dashboard"))
+
+    @app.post("/manifest/refresh-token")
+    @login_required
+    def refresh_token_and_publish_manifest():
+        flash(
+            "Pembaruan token manual tidak diperlukan. BAYANA memvalidasi manifest yang sama secara otomatis saat online. "
+            "Publikasikan manifest hanya bila ada perubahan lisensi, pencabutan, atau Syarat dan Ketentuan.",
+            "info",
+        )
+        return redirect(url_for("dashboard"))
+
     @app.post("/issue/activation")
     @login_required
     def issue_new_activation():
         try:
             if request.form.get("confirmed") != "yes":
                 raise ValueError("Centang konfirmasi setelah memeriksa data penerbitan.")
+            if request.form.get("nonprofit_use_confirmed") != "yes":
+                raise ValueError("Centang pernyataan bahwa lisensi hanya digunakan untuk lembaga nirlaba.")
             key = _private_key_from_form()
             selected_terms = request.form.get("terms_version") or list_terms_archives(archive_root)[0]["version"]
             terms = get_terms_archive(archive_root, selected_terms)
@@ -475,7 +542,7 @@ def create_web_app(data_dir=None):
                 else:
                     raise ValueError(
                         f"Device ID sudah memiliki lisensi aktif ({active['license_id']}, {active['edition']}). "
-                        "Gunakan Renewal / Pindah Device atau Koreksi Lisensi."
+                        "Gunakan Renewal / Pindah Device atau Perbarui Lisensi."
                     )
             data = issue_activation(
                 key,
@@ -483,7 +550,8 @@ def create_web_app(data_dir=None):
                 device_id, edition,
                 request.form.get("support_until", "").strip() or None,
                 request.form.get("invoice_number", "").strip() or None,
-                terms_version=terms["version"], terms_digest=terms["sha256"], **issue_options,
+                terms_version=terms["version"], terms_digest=terms["sha256"],
+                nonprofit_use_confirmed=True, issuer_key_id=current_app.config["ISSUER_KEY_ID"], **issue_options,
             )
             archive_attachments(
                 request.files.getlist("attachments"), archive_root, data["license_id"], "activation",
@@ -498,7 +566,10 @@ def create_web_app(data_dir=None):
                 phone=request.form.get("phone", "").strip(),
                 event_type=event_type,
             )
-            return _issued_package(data, terms, f"license-{safe_name(data['customer_name'])}.zip")
+            # Aktivasi normal cukup JSON. BAYANA akan mengambil Terms yang
+            # terikat manifest saat perangkat online; ZIP dipertahankan untuk
+            # skenario aktivasi offline.
+            return _issued_json(data, f"license-{safe_name(data['customer_name'])}.json")
         except Exception as exc:
             flash(str(exc), "danger")
             return redirect(url_for("dashboard"))
@@ -515,6 +586,7 @@ def create_web_app(data_dir=None):
                 request.form.get("device_id", "").strip() or None,
                 request.form.get("expires_at", "").strip() or None,
                 terms_version=terms["version"], terms_digest=terms["sha256"],
+                issuer_key_id=current_app.config["ISSUER_KEY_ID"],
             )
             archive_attachments(
                 request.files.getlist("attachments"), archive_root, data["license_id"], "renewal",
@@ -546,7 +618,7 @@ def create_web_app(data_dir=None):
     def issue_license_correction():
         try:
             if request.form.get("confirmed") != "yes":
-                raise ValueError("Centang konfirmasi setelah memeriksa data koreksi.")
+                raise ValueError("Centang konfirmasi setelah memeriksa data pembaruan.")
             key = _private_key_from_form()
             selected_terms = request.form.get("terms_version") or list_terms_archives(archive_root)[0]["version"]
             terms = get_terms_archive(archive_root, selected_terms)
@@ -559,6 +631,7 @@ def create_web_app(data_dir=None):
                 invoice_number=request.form.get("invoice_number", "").strip() or None, reason=request.form.get("reason", ""),
                 edition=request.form.get("edition", "").strip() or None,
                 terms_version=terms["version"], terms_digest=terms["sha256"],
+                issuer_key_id=current_app.config["ISSUER_KEY_ID"],
             )
             archive_attachments(request.files.getlist("attachments"), archive_root, data["license_id"], "correction", data["activation_sequence"])
             archive_activation(data, archive_root)
@@ -570,7 +643,7 @@ def create_web_app(data_dir=None):
                 invoice_number=data.get("invoice_number"),
                 event_type="correction",
             )
-            return _issued_package(data, terms, f"license-{safe_name(data['customer_name'])}-koreksi-{data['activation_sequence']}.zip")
+            return _issued_package(data, terms, f"license-{safe_name(data['customer_name'])}-pembaruan-{data['activation_sequence']}.zip")
         except Exception as exc:
             flash(str(exc), "danger")
             return redirect(url_for("dashboard"))

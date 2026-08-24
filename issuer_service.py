@@ -16,15 +16,203 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from tools.license_format import APP_ID, canonical_payload
-from terms_document import TERMS_VERSION, terms_hash
+from tools.license_format import APP_ID, canonical_payload, device_reference
+from terms_document import TERMS_VERSION, ensure_terms_archive, get_terms_archive, terms_hash
 
 LICENSE_EDITIONS = frozenset({"Trial", "Basic", "Standard"})
 TRIAL_DAYS = 30
+ACTIVATION_VALIDATION_DAYS = 30
+ACTIVATION_GRACE_DAYS = 30
+MANIFEST_VALIDATION_POLICY = {
+    "mode": "client-online-check-30d-v1",
+    "valid_days": ACTIVATION_VALIDATION_DAYS,
+    "grace_days": ACTIVATION_GRACE_DAYS,
+}
+DEFAULT_ISSUER_KEY_ID = "license-soft-default"
+KEY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
 
 
 def safe_name(value):
     return re.sub(r"[^A-Za-z0-9_-]+", "-", value).strip("-") or "pelanggan"
+
+
+def normalize_issuer_key_id(value):
+    key_id = str(value or "").strip().lower()
+    if not KEY_ID_PATTERN.fullmatch(key_id):
+        raise ValueError("Key ID penerbit hanya boleh huruf kecil, angka, tanda hubung, atau underscore (3–64 karakter).")
+    return key_id
+
+
+def public_key_fingerprint(public_key):
+    raw = public_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return "sha256:" + __import__("hashlib").sha256(raw).hexdigest()
+
+
+def signing_keyring_path(archive_root):
+    return Path(archive_root) / "data" / "signing-keyring.json"
+
+
+def license_reference(license_id):
+    """Referensi lisensi anonim untuk manifest publik GitHub."""
+    normalized = str(license_id or "").strip().upper()
+    return "sha256:" + __import__("hashlib").sha256(f"{APP_ID}|license|{normalized}".encode("utf-8")).hexdigest()
+
+
+def register_signing_key(archive_root, key_id, private_key):
+    """Catat public key penerbit lokal; private key tidak pernah diarsipkan."""
+    key_id = normalize_issuer_key_id(key_id)
+    public_key = private_key.public_key()
+    pem = public_key.public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+    path = signing_keyring_path(archive_root)
+    try:
+        keyring = read_json(path)
+    except ValueError:
+        keyring = {"format": "bayana-license-keyring", "version": 1, "keys": {}}
+    if keyring.get("format") != "bayana-license-keyring" or not isinstance(keyring.get("keys"), dict):
+        raise ValueError("Format keyring penerbit tidak valid.")
+    previous = keyring["keys"].get(key_id)
+    if previous and previous.get("public_key_pem") != pem:
+        raise ValueError(
+            f"Key ID {key_id} sudah terdaftar untuk public key lain. Gunakan key ID baru atau lakukan rotasi key resmi."
+        )
+    keyring["keys"][key_id] = {
+        "public_key_pem": pem,
+        "fingerprint": public_key_fingerprint(public_key),
+        "registered_at": previous.get("registered_at") if previous else datetime.now(timezone.utc).isoformat(),
+    }
+    write_json(path, keyring)
+    return keyring["keys"][key_id]
+
+
+def _manifest_state_path(archive_root):
+    return Path(archive_root) / "data" / "manifest-state.json"
+
+
+def _manifest_state(archive_root):
+    try:
+        return read_json(_manifest_state_path(archive_root))
+    except ValueError:
+        return {}
+
+
+def mark_manifest_published(archive_root, manifest, release_url):
+    """Catat revision yang benar-benar sudah tersedia pada GitHub Release."""
+    state = _manifest_state(archive_root)
+    state.update({
+        "published_revision": int(manifest["revision"]),
+        "published_at": datetime.now(timezone.utc).isoformat(),
+        "published_terms_version": str(manifest["terms"]["version"]),
+        "release_url": release_url,
+    })
+    write_json(_manifest_state_path(archive_root), state)
+
+
+def manifest_publication_status(archive_root):
+    """Ringkas perubahan penerbit yang belum tercakup manifest publik."""
+    state = _manifest_state(archive_root)
+    published_at = str(state.get("published_at") or "")
+    pending = 0
+    for customer in list_customers(archive_root):
+        if str(customer.get("updated_at") or "") > published_at:
+            pending += 1
+
+    deletion_log = Path(archive_root) / "data" / "deletion-log.jsonl"
+    if deletion_log.is_file():
+        try:
+            for line in deletion_log.read_text(encoding="utf-8").splitlines():
+                item = json.loads(line)
+                if str(item.get("deleted_at") or "") > published_at:
+                    pending += 1
+        except (OSError, json.JSONDecodeError):
+            # Log tidak menghalangi operasi penerbit; tetap tampilkan status
+            # konservatif agar penerbit dapat memilih publikasi ulang.
+            pending = max(1, pending)
+
+    current_terms = get_terms_archive(archive_root, TERMS_VERSION)["version"]
+    terms_changed = str(state.get("published_terms_version") or "") != str(current_terms)
+    return {
+        "pending_count": pending + (1 if terms_changed else 0),
+        "terms_changed": terms_changed,
+        "published_revision": state.get("published_revision"),
+        "release_url": state.get("release_url"),
+    }
+
+
+def _next_manifest_revision(archive_root):
+    try:
+        state = _manifest_state(archive_root)
+        current = int(state.get("revision", 0))
+    except (ValueError, TypeError):
+        current = 0
+    return current + 1
+
+
+def build_signed_license_manifest(private_key, archive_root, issuer_key_id, terms_version=None):
+    """Buat manifest publik tanpa PII. Publikasi GitHub dilakukan terpisah."""
+    issuer_key_id = normalize_issuer_key_id(issuer_key_id)
+    register_signing_key(archive_root, issuer_key_id, private_key)
+    entries = []
+    for customer in list_customers(archive_root):
+        current_path = Path(archive_root) / "issued" / customer["license_id"] / "activation.json"
+        try:
+            activation = read_json(current_path)
+        except ValueError:
+            continue
+        entries.append({
+            "license_ref": license_reference(customer["license_id"]),
+            "edition": activation.get("edition"),
+            "status": "REVOKED" if customer["status"] == "void" else "VALID",
+            "revision": int(activation.get("activation_sequence", 1)),
+            "device_ref": activation.get("device_ref") or device_reference(activation.get("device_id")),
+            "entitlement_type": activation.get("entitlement_type") or activation.get("license_type", "perpetual"),
+            "entitlement_expires_at": activation.get("entitlement_expires_at"),
+        })
+    ensure_terms_archive(archive_root)
+    terms = get_terms_archive(archive_root, terms_version or TERMS_VERSION)
+    manifest = {
+        "format": "bayana-license-manifest",
+        "version": 3,
+        "revision": _next_manifest_revision(archive_root),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "issuer_key_id": issuer_key_id,
+        "validation_policy": dict(MANIFEST_VALIDATION_POLICY),
+        "licenses": sorted(entries, key=lambda item: item["license_ref"]),
+        "terms": {
+            "version": TERMS_VERSION, "sha256": terms["sha256"],
+            "text_asset": terms["text"].name, "pdf_asset": terms["pdf"].name,
+        },
+    }
+    signature = base64.b64encode(private_key.sign(canonical_payload(manifest))).decode("ascii")
+    return manifest, signature
+
+
+def archive_signed_license_manifest(archive_root, manifest, signature):
+    """Simpan pasangan manifest/signature lokal sebelum diunggah ke GitHub."""
+    if manifest.get("format") != "bayana-license-manifest" or not isinstance(manifest.get("revision"), int):
+        raise ValueError("Manifest lisensi tidak valid untuk diarsipkan.")
+    folder = Path(archive_root) / "manifests" / f"revision-{manifest['revision']:06d}"
+    if folder.exists():
+        raise ValueError("Revision manifest sudah pernah diarsipkan.")
+    folder.mkdir(parents=True)
+    write_json(folder / "license-manifest.json", manifest)
+    (folder / "license-manifest.sig").write_text(signature + "\n", encoding="ascii")
+    terms = manifest.get("terms") if isinstance(manifest.get("terms"), dict) else None
+    if terms:
+        source = get_terms_archive(archive_root, terms.get("version"))
+        if source["sha256"] != terms.get("sha256") or source["text"].name != terms.get("text_asset"):
+            raise ValueError("Snapshot Terms berubah sebelum manifest diarsipkan.")
+        shutil.copy2(source["text"], folder / source["text"].name)
+        if source["pdf"].is_file():
+            shutil.copy2(source["pdf"], folder / source["pdf"].name)
+    state = _manifest_state(archive_root)
+    state.update({
+        "revision": manifest["revision"], "archived_at": datetime.now(timezone.utc).isoformat(),
+        "issuer_key_id": manifest["issuer_key_id"],
+    })
+    write_json(_manifest_state_path(archive_root), state)
+    return folder
 
 
 def _next_year(value):
@@ -61,7 +249,7 @@ def validate_activation(data, public_key):
     if not required.issubset(data):
         raise ValueError("Format file aktivasi tidak lengkap.")
     if data["app_id"] != APP_ID:
-        raise ValueError("File bukan lisensi Accounting Soft.")
+        raise ValueError("File bukan lisensi BAYANA Nirlaba.")
     if data.get("edition") not in LICENSE_EDITIONS:
         raise ValueError("Edisi lisensi harus Trial, Basic, atau Standard.")
     if data.get("action"):
@@ -72,6 +260,31 @@ def validate_activation(data, public_key):
         )
     except (InvalidSignature, ValueError, TypeError) as exc:
         raise ValueError("Signature file aktivasi tidak valid.") from exc
+    if int(data.get("format_version", 1)) >= 3:
+        required_v3 = {
+            "entitlement_type", "entitlement_expires_at", "activation_valid_until",
+            "activation_grace_until", "device_ref", "issuer_key_id",
+        }
+        if not required_v3.issubset(data):
+            raise ValueError("Format lisensi v3 tidak lengkap.")
+        if data["entitlement_type"] not in {"perpetual", "term", "trial"}:
+            raise ValueError("Jenis hak lisensi v3 tidak valid.")
+        if data["device_ref"] != device_reference(data["device_id"]):
+            raise ValueError("Referensi perangkat pada lisensi v3 tidak sesuai.")
+        try:
+            activation_end = date.fromisoformat(data["activation_valid_until"])
+            activation_grace = date.fromisoformat(data["activation_grace_until"])
+            if activation_grace < activation_end:
+                raise ValueError("Masa tenggang aktivasi v3 tidak valid.")
+            entitlement_end = data.get("entitlement_expires_at")
+            if data["entitlement_type"] == "perpetual" and entitlement_end is not None:
+                raise ValueError("Lisensi perpetual tidak boleh memiliki tanggal akhir hak.")
+            if data["entitlement_type"] != "perpetual" and not entitlement_end:
+                raise ValueError("Lisensi berjangka harus memiliki tanggal akhir hak.")
+            if entitlement_end:
+                date.fromisoformat(entitlement_end)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Tanggal lisensi v3 tidak valid.") from exc
     return data
 
 
@@ -83,7 +296,8 @@ def sign_data(data, private_key):
 def issue_activation(private_key, customer_name, device_id, edition="Standard", support_until=None, invoice_number=None,
                      *, license_id=None, valid_from=None, expires_at=None,
                      activation_sequence=1, previous_device_id=None, terms_version=TERMS_VERSION,
-                     terms_digest=None):
+                     terms_digest=None, nonprofit_use_confirmed=None,
+                     issuer_key_id=DEFAULT_ISSUER_KEY_ID):
     if not customer_name.strip() or not device_id.strip():
         raise ValueError("Nama pelanggan dan Device ID wajib diisi.")
     edition = edition.strip()
@@ -98,7 +312,7 @@ def issue_activation(private_key, customer_name, device_id, edition="Standard", 
         raise ValueError("Tanggal berakhir harus setelah tanggal mulai.")
     data = {
         "app_id": APP_ID,
-        "format_version": 2,
+        "format_version": 3,
         "license_id": license_id or f"ACS-{uuid.uuid4().hex[:10].upper()}",
         "customer_name": customer_name.strip(),
         "invoice_number": (invoice_number or "").strip() or None,
@@ -115,7 +329,23 @@ def issue_activation(private_key, customer_name, device_id, edition="Standard", 
         "terms_version": str(terms_version),
         "terms_hash": terms_digest or terms_hash(),
         "terms_package_required": True,
+        # Hak perpetual berbeda dari validasi perangkat. Field v2 (expires_at
+        # dan grace_until) dipertahankan agar aplikasi lama tetap dapat
+        # membaca paket; aplikasi v3 memakai jendela aktivasi berikut.
+        "entitlement_type": "trial" if is_trial else "perpetual",
+        "entitlement_expires_at": end.isoformat() if is_trial else None,
+        "activation_valid_until": (start + timedelta(days=ACTIVATION_VALIDATION_DAYS)).isoformat(),
+        "activation_grace_until": (
+            start + timedelta(days=ACTIVATION_VALIDATION_DAYS + ACTIVATION_GRACE_DAYS)
+        ).isoformat(),
+        "device_ref": device_reference(device_id),
+        "issuer_key_id": (issuer_key_id or DEFAULT_ISSUER_KEY_ID).strip(),
+        "activation_policy": "periodic-30d-v1",
     }
+    # Pernyataan ini ikut ditandatangani bersama data lisensi. Nilai None
+    # dipertahankan untuk arsip/lisensi lama yang diterbitkan sebelum kontrol ini.
+    if nonprofit_use_confirmed is not None:
+        data["nonprofit_use_confirmed"] = bool(nonprofit_use_confirmed)
     return sign_data(data, private_key)
 
 
@@ -213,7 +443,7 @@ def _registry(archive_root):
         CREATE TABLE IF NOT EXISTS issuance_log (
           id INTEGER PRIMARY KEY AUTOINCREMENT, license_id TEXT NOT NULL,
           event_type TEXT NOT NULL, device_id TEXT NOT NULL, sequence INTEGER NOT NULL,
-          issued_at TEXT NOT NULL, expires_at TEXT, output_path TEXT
+          issued_at TEXT NOT NULL, expires_at TEXT, output_path TEXT, issuer_key_id TEXT
         );
     """)
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(customers)")}
@@ -223,6 +453,13 @@ def _registry(archive_root):
         conn.execute("ALTER TABLE customers ADD COLUMN voided_at TEXT")
     if "invoice_number" not in columns:
         conn.execute("ALTER TABLE customers ADD COLUMN invoice_number TEXT")
+    if "nonprofit_use_confirmed" not in columns:
+        conn.execute("ALTER TABLE customers ADD COLUMN nonprofit_use_confirmed INTEGER NOT NULL DEFAULT 0")
+    if "nonprofit_confirmed_at" not in columns:
+        conn.execute("ALTER TABLE customers ADD COLUMN nonprofit_confirmed_at TEXT")
+    issuance_columns = {row["name"] for row in conn.execute("PRAGMA table_info(issuance_log)")}
+    if "issuer_key_id" not in issuance_columns:
+        conn.execute("ALTER TABLE issuance_log ADD COLUMN issuer_key_id TEXT")
     return conn
 
 
@@ -240,22 +477,31 @@ def register_activation(archive_root, data, *, contact_name=None, email=None, ph
         invoice_number = invoice_number if invoice_number is not None else (existing["invoice_number"] if existing else "")
         notes = notes if notes is not None else (existing["notes"] if existing else "")
         purchase_date = existing["purchase_date"] if existing else data["issued_at"]
+        nonprofit_use_confirmed = bool(data.get("nonprofit_use_confirmed"))
+        if not nonprofit_use_confirmed and existing:
+            nonprofit_use_confirmed = bool(existing["nonprofit_use_confirmed"])
+        nonprofit_confirmed_at = (
+            now if data.get("nonprofit_use_confirmed") else
+            (existing["nonprofit_confirmed_at"] if existing else None)
+        )
         conn.execute("""INSERT INTO customers
           (license_id,customer_name,contact_name,email,phone,invoice_number,edition,purchase_date,anniversary,
-           active_device_id,activation_sequence,status,notes,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           active_device_id,activation_sequence,status,notes,nonprofit_use_confirmed,nonprofit_confirmed_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(license_id) DO UPDATE SET customer_name=excluded.customer_name,
           contact_name=excluded.contact_name,email=excluded.email,phone=excluded.phone,invoice_number=excluded.invoice_number,
           edition=excluded.edition,active_device_id=excluded.active_device_id,
           activation_sequence=excluded.activation_sequence,status='active',notes=excluded.notes,
+          nonprofit_use_confirmed=excluded.nonprofit_use_confirmed,
+          nonprofit_confirmed_at=COALESCE(excluded.nonprofit_confirmed_at, customers.nonprofit_confirmed_at),
           updated_at=excluded.updated_at""", (
             data["license_id"], data["customer_name"], contact_name, email, phone, invoice_number, data["edition"],
             purchase_date, data["expires_at"], data["device_id"], data["activation_sequence"],
-            "active", notes, now,
+            "active", notes, int(nonprofit_use_confirmed), nonprofit_confirmed_at, now,
         ))
         detail = data.get("correction_reason") if event_type == "correction" else None
-        conn.execute("INSERT INTO issuance_log (license_id,event_type,device_id,sequence,issued_at,expires_at,output_path) VALUES (?,?,?,?,?,?,?)",
-                     (data["license_id"], event_type, data["device_id"], data["activation_sequence"], now, data["expires_at"], detail))
+        conn.execute("INSERT INTO issuance_log (license_id,event_type,device_id,sequence,issued_at,expires_at,output_path,issuer_key_id) VALUES (?,?,?,?,?,?,?,?)",
+                     (data["license_id"], event_type, data["device_id"], data["activation_sequence"], now, data["expires_at"], detail, data.get("issuer_key_id")))
 
 
 def get_customer(archive_root, license_id):
@@ -303,8 +549,8 @@ def void_license(archive_root, license_id, reason):
             raise ValueError("Lisensi ini sudah berstatus Void.")
         conn.execute("UPDATE customers SET status='void', void_reason=?, voided_at=?, updated_at=? WHERE license_id=?",
                      (reason, now, now, license_id))
-        conn.execute("INSERT INTO issuance_log (license_id,event_type,device_id,sequence,issued_at,expires_at,output_path) VALUES (?,?,?,?,?,?,?)",
-                     (license_id, "void", customer["active_device_id"], customer["activation_sequence"], now, customer["anniversary"], reason))
+        conn.execute("INSERT INTO issuance_log (license_id,event_type,device_id,sequence,issued_at,expires_at,output_path,issuer_key_id) VALUES (?,?,?,?,?,?,?,?)",
+                     (license_id, "void", customer["active_device_id"], customer["activation_sequence"], now, customer["anniversary"], reason, None))
 
 
 def delete_license(archive_root, license_id, confirmation):
@@ -337,7 +583,7 @@ def delete_license(archive_root, license_id, confirmation):
 
 def issue_correction(private_key, archive_root, license_id, *, customer_name=None, device_id=None,
                      expires_at=None, support_until=None, invoice_number=None, reason, edition=None,
-                     terms_version=TERMS_VERSION, terms_digest=None):
+                     terms_version=TERMS_VERSION, terms_digest=None, issuer_key_id=DEFAULT_ISSUER_KEY_ID):
     """Terbitkan paket pengganti untuk membetulkan data periode lisensi.
 
     Status superseded bersifat catatan penerbit; file offline lama tidak bisa dicabut.
@@ -372,6 +618,8 @@ def issue_correction(private_key, archive_root, license_id, *, customer_name=Non
         support_until=support_until or current_data.get("support_until"),
         invoice_number=invoice_number or current_data.get("invoice_number"),
         terms_version=terms_version, terms_digest=terms_digest,
+        nonprofit_use_confirmed=current_data.get("nonprofit_use_confirmed"),
+        issuer_key_id=issuer_key_id,
     )
     data["correction_reason"] = reason
     return sign_data({key: value for key, value in data.items() if key != "signature"}, private_key)
@@ -389,7 +637,7 @@ def list_customers(archive_root):
 
 
 def issue_renewal(private_key, archive_root, license_id, device_id=None, expires_at=None,
-                  terms_version=TERMS_VERSION, terms_digest=None):
+                  terms_version=TERMS_VERSION, terms_digest=None, issuer_key_id=DEFAULT_ISSUER_KEY_ID):
     customer = get_customer(archive_root, license_id)
     if not customer:
         legacy_path = Path(archive_root) / "issued" / license_id / "activation.json"
@@ -409,12 +657,45 @@ def issue_renewal(private_key, archive_root, license_id, device_id=None, expires
     old_end = date.fromisoformat(customer["anniversary"])
     start = max(date.today(), old_end)
     end = date.fromisoformat(expires_at) if expires_at else _next_year(old_end)
+    current_path = Path(archive_root) / "issued" / license_id / "activation.json"
+    current_data = read_json(current_path) if current_path.is_file() else {}
     return issue_activation(
         private_key, customer["customer_name"], target_device, customer["edition"],
         license_id=license_id, valid_from=start.isoformat(), expires_at=end.isoformat(),
         activation_sequence=customer["activation_sequence"] + 1,
         previous_device_id=old_device if target_device != old_device else None,
         terms_version=terms_version, terms_digest=terms_digest,
+        nonprofit_use_confirmed=current_data.get("nonprofit_use_confirmed"),
+        issuer_key_id=issuer_key_id,
+    )
+
+
+def issue_manifest_token_refresh(private_key, archive_root, license_id, *, issuer_key_id=DEFAULT_ISSUER_KEY_ID):
+    """Perbarui token validasi perangkat aktif tanpa membuat paket ZIP.
+
+    Hak lisensi, edisi, perangkat, Terms, dan tanggal anniversary dipertahankan.
+    Hanya urutan aktivasi dan jendela validasi 30 hari yang diperbarui.
+    """
+    customer = get_customer(archive_root, license_id)
+    if not customer or customer["status"] != "active":
+        raise ValueError("Hanya lisensi aktif yang dapat diperbarui token validasinya.")
+    if customer["edition"] == "Trial":
+        raise ValueError("Token Trial tidak diperbarui melalui manifest. Terbitkan lisensi berbayar setelah pembelian.")
+    current_path = Path(archive_root) / "issued" / license_id / "activation.json"
+    if not current_path.is_file():
+        raise ValueError("File aktivasi aktif tidak ditemukan pada arsip penerbit.")
+    current_data = read_json(current_path)
+    return issue_activation(
+        private_key, customer["customer_name"], customer["active_device_id"], customer["edition"],
+        license_id=license_id, valid_from=date.today().isoformat(),
+        expires_at=current_data.get("expires_at") or customer["anniversary"],
+        activation_sequence=customer["activation_sequence"] + 1,
+        support_until=current_data.get("support_until"),
+        invoice_number=current_data.get("invoice_number"),
+        terms_version=current_data.get("terms_version", TERMS_VERSION),
+        terms_digest=current_data.get("terms_hash"),
+        nonprofit_use_confirmed=current_data.get("nonprofit_use_confirmed"),
+        issuer_key_id=issuer_key_id,
     )
 
 

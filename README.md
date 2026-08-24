@@ -1,4 +1,4 @@
-# License Accounting Soft
+# License BAYANA Nirlaba
 
 Tool internal untuk menerbitkan lisensi offline aplikasi **accounting-soft**.
 

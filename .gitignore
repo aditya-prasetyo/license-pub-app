@@ -7,6 +7,15 @@ __pycache__/
 license.json
 license-*.json
 recovery-*.json
+# Paket aktivasi serta keluaran manifest dibuat lokal dan dipublikasikan sebagai
+# aset Release; jangan pernah ikut commit ke source repository.
+license.zip
+license-*.zip
+recovery-*.zip
+license-manifest.json
+license-manifest.sig
+manifests/
+downloads/
 *.db
 *.db-shm
 *.db-wal

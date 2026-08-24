@@ -2,6 +2,11 @@
 <script>
 document.addEventListener("DOMContentLoaded", function () {
   const main = document.querySelector("main.card");
+  const compliance = document.createElement("section");
+  const nonprofitConfirmed = {{ customer.nonprofit_use_confirmed|tojson }};
+  const nonprofitConfirmedAt = {{ customer.nonprofit_confirmed_at|tojson }};
+  compliance.innerHTML = '<h3>Pernyataan Penggunaan</h3><dl><dt>Penggunaan lembaga nirlaba</dt><dd>' + (nonprofitConfirmed ? 'Dikonfirmasi saat penerbitan' : 'Belum tercatat (lisensi lama)') + '</dd>' + (nonprofitConfirmedAt ? '<dt>Waktu konfirmasi</dt><dd>' + nonprofitConfirmedAt + '</dd>' : '') + '</dl>';
+  main.appendChild(compliance);
   const section = document.createElement("section");
   section.innerHTML = '<h3>Hapus Lisensi</h3><p class="muted">Tindakan ini menghapus registry dan seluruh arsip penerbit untuk lisensi ini. File yang sudah dipasang pelanggan tidak dapat dicabut jarak jauh.</p><form method="post" action="{{ url_for("delete_customer_license", license_id=customer.license_id) }}"><label>Ketik License ID untuk konfirmasi: <strong>{{ customer.license_id }}</strong></label><input name="confirmation" autocomplete="off" required><button class="danger" type="submit">Hapus Lisensi Permanen</button></form>';
   main.appendChild(section);

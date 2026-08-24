@@ -1,20 +1,46 @@
 {% include "web/dashboard_v2.html" %}
 <script>
 document.addEventListener("DOMContentLoaded", function () {
+  document.title = "BAYANA Nirlaba - Penerbit Lisensi";
+  document.querySelectorAll(".top h1").forEach(function (heading) {
+    heading.textContent = "BAYANA Nirlaba - Penerbit Lisensi";
+  });
   const dashboardPath = document.querySelector(".top p");
   if (dashboardPath) dashboardPath.remove();
   const formsSection = document.querySelector("section.forms");
   if (formsSection) {
     const style = document.createElement("style");
-    style.textContent = ".license-actions{display:flex;gap:10px;flex-wrap:wrap}.license-modal{position:fixed;inset:0;background:#0008;z-index:100;display:flex;align-items:center;justify-content:center;padding:20px}.license-modal[hidden]{display:none}.license-modal-box{background:#fff;border-radius:10px;width:min(760px,100%);max-height:90vh;overflow:auto;padding:22px;position:relative}.license-modal-close{position:absolute;right:14px;top:12px;background:#66717d}.license-modal-box .card{border:0;padding:0;margin:0}.license-modal-box h3{margin-top:0}";
+    style.textContent = ".license-actions{display:flex;gap:10px;flex-wrap:wrap}.license-modal{position:fixed;inset:0;background:#0008;z-index:100;display:flex;align-items:center;justify-content:center;padding:20px}.license-modal[hidden]{display:none}.license-modal-box{background:#fff;border-radius:10px;width:min(760px,100%);max-height:90vh;overflow:auto;padding:22px;position:relative}.license-modal-close{position:absolute;right:14px;top:12px;background:#66717d}.license-modal-box .card{border:0;padding:0;margin:0}.license-modal-box h3{margin-top:0}.manifest-pending{color:#8a5300;font-weight:600}";
     document.head.appendChild(style);
     const actionCard = document.createElement("section"); actionCard.className = "card";
-    actionCard.innerHTML = '<h3>Aksi Lisensi</h3><p class="note">Pilih proses yang ingin dilakukan. Form akan dibuka pada panel terpisah.</p><div class="license-actions"></div>';
+    const manifestPending = {{ manifest_status.pending_count|tojson }};
+    const manifestStatusText = manifestPending
+      ? '<p class="note manifest-pending">' + manifestPending + ' perubahan belum masuk manifest publik. Anda dapat menerbitkannya sekarang atau mengumpulkan perubahan terlebih dahulu.</p>'
+      : '<p class="note">Manifest publik sudah mencakup perubahan lisensi dan Syarat &amp; Ketentuan terbaru.</p>';
+    actionCard.innerHTML = '<h3>Aksi Lisensi</h3><p class="note">Pilih proses yang ingin dilakukan. Form akan dibuka pada panel terpisah.</p>' + manifestStatusText + '<div class="license-actions"></div>';
     formsSection.parentNode.insertBefore(actionCard, formsSection);
     const actions = actionCard.querySelector(".license-actions");
-    const labels = {"/issue/activation":"+ Aktivasi Baru", "/issue/renewal":"↻ Renewal / Pindah Device", "/issue/correction":"✎ Koreksi Lisensi", "/issue/recovery":"🔑 Recovery Admin"};
+    const labels = {"/issue/activation":"+ Aktivasi Baru", "/issue/renewal":"Paket Renewal / Pindah Device", "/issue/correction":"Perbarui Lisensi", "/issue/recovery":"🔑 Recovery Admin"};
+    const manifestForm = document.createElement("form");
+    manifestForm.method = "post";
+    manifestForm.action = "{{ url_for('publish_manifest_from_dashboard') }}";
+    manifestForm.className = "card";
+    manifestForm.innerHTML = '<h3>Publikasikan Manifest</h3><p class="note">Publikasikan hanya setelah ada pelanggan baru, pindah perangkat, perubahan edisi, pencabutan lisensi, atau pembaruan Syarat &amp; Ketentuan. Validasi rutin dilakukan otomatis oleh aplikasi BAYANA saat perangkat online; tidak perlu manifest bulanan.</p><p class="note">Repository: <code>{{ github_repository or "Belum dikonfigurasi" }}</code> &middot; GitHub CLI: <strong>{{ "Siap" if github_cli_ready else "Belum login" }}</strong></p><label>Versi Syarat & Ketentuan pada manifest</label><select name="terms_version">{% for item in terms_list %}<option value="{{ item.version }}" {% if item.version == terms_version %}selected{% endif %}>v{{ item.version }}</option>{% endfor %}</select><label>Lokasi private key PEM</label><input name="private_key_path" required placeholder="Contoh: F:\\LicenseKeys\\private\\license-soft-pc-private.pem"><label>Password private key</label><input type="password" name="private_key_password" required><label><input type="checkbox" name="confirmed" value="yes" required> Saya memahami manifest baru hanya diterbitkan saat status lisensi atau Terms berubah.</label><p><button type="submit">Publikasikan Manifest</button></p>';
+    formsSection.appendChild(manifestForm);
+    labels["/manifest/publish"] = "Publikasikan Manifest";
+    let manifestActionButton = null;
     Array.from(formsSection.querySelectorAll("form.card")).forEach(function(form) {
       const action = new URL(form.action).pathname;
+      if (action === "/issue/correction") {
+        const heading = form.querySelector("h3");
+        const submit = form.querySelector('button[type="submit"]');
+        if (heading) heading.textContent = "Perbarui Lisensi";
+        if (submit) submit.textContent = "Terbitkan & Unduh Pembaruan";
+      }
+      if (action === "/issue/activation") {
+        const submit = form.querySelector('button[type="submit"]');
+        if (submit) submit.textContent = "Terbitkan & Unduh JSON";
+      }
       const button = document.createElement("button"); button.type = "button"; button.textContent = labels[action] || form.querySelector("h3").textContent;
       const modal = document.createElement("div"); modal.className = "license-modal"; modal.hidden = true;
       const box = document.createElement("div"); box.className = "license-modal-box";
@@ -22,7 +48,48 @@ document.addEventListener("DOMContentLoaded", function () {
       close.addEventListener("click", function(){ modal.hidden = true; }); modal.addEventListener("click", function(event){ if(event.target === modal) modal.hidden = true; });
       box.appendChild(close); box.appendChild(form); modal.appendChild(box); document.body.appendChild(modal);
       button.addEventListener("click", function(){ modal.hidden = false; }); actions.appendChild(button);
+      if (action === "/manifest/publish") manifestActionButton = button;
+      // Form penerbitan dipindah ke modal. Unduhan POST dapat diabaikan oleh
+      // sebagian browser ketika elemen form berubah induknya, sehingga respons
+      // ZIP diproses eksplisit sebagai file. Respons error tetap dibuka kembali
+      // agar flash dari server terlihat seperti alur form biasa.
+      if (["/issue/activation", "/issue/renewal", "/issue/correction"].includes(action)) {
+        form.addEventListener("submit", async function(event) {
+          event.preventDefault();
+          const submitter = event.submitter;
+          if (submitter) submitter.disabled = true;
+          try {
+            const response = await fetch(form.action, {method: "POST", body: new FormData(form), credentials: "same-origin"});
+            const disposition = response.headers.get("content-disposition") || "";
+            const isDownload = response.ok && /attachment/i.test(disposition);
+            if (!isDownload) { window.location.assign(response.url || window.location.href); return; }
+            const filenameMatch = /filename[^;=]*=(?:UTF-8''|\")?([^;\"]+)/i.exec(disposition);
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(await response.blob());
+            link.download = filenameMatch ? decodeURIComponent(filenameMatch[1].replace(/\"/g, "")) : "license-bayana.json";
+            document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(link.href);
+            modal.hidden = true;
+            showManifestPrompt();
+          } catch (error) {
+            window.location.assign(window.location.href);
+          } finally {
+            if (submitter) submitter.disabled = false;
+          }
+        });
+      }
     });
+    const publishPrompt = document.createElement("div");
+    publishPrompt.className = "license-modal";
+    publishPrompt.hidden = true;
+    publishPrompt.innerHTML = '<div class="license-modal-box" style="width:min(520px,100%)"><h3>Lisensi berhasil diterbitkan</h3><p>Perubahan ini belum masuk manifest publik. Publikasikan sekarang agar aplikasi BAYANA pelanggan dapat menyinkronkannya saat online, atau kumpulkan perubahan lain terlebih dahulu.</p><div class="license-actions"><button type="button" class="secondary" data-action="later">Nanti</button><button type="button" data-action="publish">Publikasikan manifest</button></div></div>';
+    document.body.appendChild(publishPrompt);
+    function showManifestPrompt() { publishPrompt.hidden = false; }
+    publishPrompt.querySelector('[data-action="later"]').addEventListener("click", function () { publishPrompt.hidden = true; });
+    publishPrompt.querySelector('[data-action="publish"]').addEventListener("click", function () {
+      publishPrompt.hidden = true;
+      if (manifestActionButton) manifestActionButton.click();
+    });
+    publishPrompt.addEventListener("click", function (event) { if (event.target === publishPrompt) publishPrompt.hidden = true; });
     formsSection.remove();
   }
   const startupControl = document.querySelector('form[action*="/startup/"]');
@@ -30,9 +97,17 @@ document.addEventListener("DOMContentLoaded", function () {
   const activation = document.querySelector('form[action$="/issue/activation"]');
   if (activation) {
     const device = activation.querySelector('input[name="device_id"]');
+    const deviceLabel = device && device.previousElementSibling;
     const label = document.createElement("label"); label.textContent = "Nomor Bill / Invoice";
     const input = document.createElement("input"); input.name = "invoice_number"; input.required = true; input.placeholder = "Contoh: INV-2026-001";
-    activation.insertBefore(label, device); activation.insertBefore(input, device);
+    const insertionPoint = deviceLabel && deviceLabel.tagName === "LABEL" ? deviceLabel : device;
+    activation.insertBefore(label, insertionPoint); activation.insertBefore(input, insertionPoint);
+    const confirmed = activation.querySelector('input[name="confirmed"]');
+    const confirmedLabel = confirmed && confirmed.closest("label");
+    const nonprofitLabel = document.createElement("label");
+    nonprofitLabel.innerHTML = '<input type="checkbox" name="nonprofit_use_confirmed" value="yes" required> Saya menyatakan lisensi ini diterbitkan hanya untuk penggunaan internal lembaga nirlaba dan bukan untuk kegiatan atau entitas profit.';
+    if (confirmedLabel) activation.insertBefore(nonprofitLabel, confirmedLabel);
+    else activation.appendChild(nonprofitLabel);
   }
   const statusCard = Array.from(document.querySelectorAll(".card")).find(function(card) { return card.querySelector("h3") && card.querySelector("h3").textContent.includes("Status Lisensi"); });
   if (statusCard) {
@@ -104,7 +179,7 @@ document.addEventListener("DOMContentLoaded", function () {
     device.name = "device_id";
     device.placeholder = "Kosongkan untuk mempertahankan perangkat aktif";
     const editionLabel = document.createElement("label");
-    editionLabel.textContent = "Edisi setelah koreksi (opsional)";
+    editionLabel.textContent = "Edisi baru (opsional)";
     const edition = document.createElement("select");
     edition.name = "edition";
     ["Ikuti edisi aktif", "Basic", "Standard", "Trial"].forEach(function (value) {

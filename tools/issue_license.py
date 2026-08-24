@@ -44,7 +44,7 @@ def default_output(customer_name):
 
 interactive = not any((args.private_key, args.customer, args.device_id, args.output))
 if interactive:
-    print("=== Terbitkan Lisensi Accounting Soft ===")
+    print("=== Terbitkan Lisensi BAYANA Nirlaba ===")
     print("Masukkan Device ID persis seperti yang tampil di halaman Aktivasi pelanggan.\n")
     args.reset_admin_password = input("Buat recovery password admin? [y/N]: ").strip().lower() == "y"
 
