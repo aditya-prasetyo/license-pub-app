@@ -16,7 +16,7 @@ credentials_file = "data/server-config.json"
 [signing]
 # Ubah menjadi license-soft-laptop pada konfigurasi lokal laptop. Ini adalah
 # label key penerbit, bukan password atau isi private key.
-key_id = "license-soft-pc"
+key_id = "license-soft-2026"
 
 [github]
 # Repository aset publik untuk manifest lisensi bertanda tangan. Token GitHub

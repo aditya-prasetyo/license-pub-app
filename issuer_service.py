@@ -140,27 +140,51 @@ def manifest_publication_status(archive_root):
     }
 
 
-def _next_manifest_revision(archive_root):
+def _next_manifest_revision(archive_root, minimum_revision=0):
     try:
         state = _manifest_state(archive_root)
-        current = int(state.get("revision", 0))
+        current = max(int(state.get("revision", 0)), int(state.get("published_revision", 0)))
     except (ValueError, TypeError):
         current = 0
-    return current + 1
+    manifests_dir = Path(archive_root) / "manifests"
+    if manifests_dir.is_dir():
+        for folder in manifests_dir.glob("revision-*"):
+            try:
+                current = max(current, int(folder.name.removeprefix("revision-")))
+            except ValueError:
+                continue
+    return max(current, int(minimum_revision)) + 1
 
 
-def build_signed_license_manifest(private_key, archive_root, issuer_key_id, terms_version=None):
+def build_signed_license_manifest(
+    private_key, archive_root, issuer_key_id, terms_version=None, previous_manifest=None,
+):
     """Buat manifest publik tanpa PII. Publikasi GitHub dilakukan terpisah."""
     issuer_key_id = normalize_issuer_key_id(issuer_key_id)
     register_signing_key(archive_root, issuer_key_id, private_key)
-    entries = []
+    entries_by_ref = {}
+    previous_revision = 0
+    if previous_manifest is not None:
+        if (not isinstance(previous_manifest, dict)
+                or previous_manifest.get("format") != "bayana-license-manifest"
+                or not isinstance(previous_manifest.get("revision"), int)
+                or not isinstance(previous_manifest.get("licenses"), list)):
+            raise ValueError("Manifest publik terakhir tidak valid; publikasi dibatalkan untuk mencegah kehilangan lisensi lama.")
+        previous_revision = previous_manifest["revision"]
+        for item in previous_manifest["licenses"]:
+            if not isinstance(item, dict) or not isinstance(item.get("license_ref"), str):
+                raise ValueError("Entri lisensi pada manifest terakhir tidak valid.")
+            license_ref = item["license_ref"]
+            if license_ref in entries_by_ref:
+                raise ValueError("Manifest terakhir berisi License ID duplikat; publikasi dibatalkan.")
+            entries_by_ref[license_ref] = dict(item)
     for customer in list_customers(archive_root):
         current_path = Path(archive_root) / "issued" / customer["license_id"] / "activation.json"
         try:
             activation = read_json(current_path)
         except ValueError:
             continue
-        entries.append({
+        entries_by_ref[license_reference(customer["license_id"])] = {
             "license_ref": license_reference(customer["license_id"]),
             "edition": activation.get("edition"),
             "status": "REVOKED" if customer["status"] == "void" else "VALID",
@@ -168,13 +192,14 @@ def build_signed_license_manifest(private_key, archive_root, issuer_key_id, term
             "device_ref": activation.get("device_ref") or device_reference(activation.get("device_id")),
             "entitlement_type": activation.get("entitlement_type") or activation.get("license_type", "perpetual"),
             "entitlement_expires_at": activation.get("entitlement_expires_at"),
-        })
+        }
+    entries = list(entries_by_ref.values())
     ensure_terms_archive(archive_root)
     terms = get_terms_archive(archive_root, terms_version or TERMS_VERSION)
     manifest = {
         "format": "bayana-license-manifest",
         "version": 3,
-        "revision": _next_manifest_revision(archive_root),
+        "revision": _next_manifest_revision(archive_root, previous_revision),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "issuer_key_id": issuer_key_id,
         "validation_policy": dict(MANIFEST_VALIDATION_POLICY),
@@ -186,6 +211,34 @@ def build_signed_license_manifest(private_key, archive_root, issuer_key_id, term
     }
     signature = base64.b64encode(private_key.sign(canonical_payload(manifest))).decode("ascii")
     return manifest, signature
+
+
+def verify_signed_license_manifest(manifest, signature, archive_root):
+    """Verify a baseline using the public key that signed that manifest."""
+    if (not isinstance(manifest, dict)
+            or manifest.get("format") != "bayana-license-manifest"
+            or not isinstance(manifest.get("licenses"), list)):
+        raise ValueError("Manifest publik terakhir tidak valid; publikasi dibatalkan.")
+    key_id = normalize_issuer_key_id(manifest.get("issuer_key_id"))
+    try:
+        trusted_pem_path = Path(__file__).resolve().with_name(f"{key_id}.pem")
+        if trusted_pem_path.is_file():
+            public_pem = trusted_pem_path.read_bytes()
+        else:
+            keyring = read_json(signing_keyring_path(archive_root))
+            key_record = keyring.get("keys", {}).get(key_id)
+            if not key_record or not key_record.get("public_key_pem"):
+                raise ValueError
+            public_pem = key_record["public_key_pem"].encode("utf-8")
+        public_key = serialization.load_pem_public_key(public_pem)
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ValueError(
+            f"Public key lama untuk {key_id} tidak tersedia di keyring penerbit. Pulihkan/import public key lama sebelum publikasi."
+        ) from exc
+    try:
+        public_key.verify(base64.b64decode(signature, validate=True), canonical_payload(manifest))
+    except (InvalidSignature, ValueError, TypeError) as exc:
+        raise ValueError(f"Tanda tangan manifest terakhir tidak valid untuk public key {key_id} di keyring.") from exc
 
 
 def archive_signed_license_manifest(archive_root, manifest, signature):

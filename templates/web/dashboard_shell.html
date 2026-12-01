@@ -10,7 +10,7 @@ document.addEventListener("DOMContentLoaded", function () {
   const formsSection = document.querySelector("section.forms");
   if (formsSection) {
     const style = document.createElement("style");
-    style.textContent = ".license-actions{display:flex;gap:10px;flex-wrap:wrap}.license-modal{position:fixed;inset:0;background:#0008;z-index:100;display:flex;align-items:center;justify-content:center;padding:20px}.license-modal[hidden]{display:none}.license-modal-box{background:#fff;border-radius:10px;width:min(760px,100%);max-height:90vh;overflow:auto;padding:22px;position:relative}.license-modal-close{position:absolute;right:14px;top:12px;background:#66717d}.license-modal-box .card{border:0;padding:0;margin:0}.license-modal-box h3{margin-top:0}.manifest-pending{color:#8a5300;font-weight:600}";
+    style.textContent = ".license-actions{display:flex;gap:10px;flex-wrap:wrap}.license-modal{position:fixed;inset:0;background:#0008;z-index:100;display:flex;align-items:center;justify-content:center;padding:20px}.license-modal[hidden]{display:none}.license-modal-box{background:#fff;border-radius:10px;width:min(760px,100%);max-height:90vh;overflow:auto;padding:22px;position:relative}.license-modal-close{position:absolute;right:14px;top:12px;background:#66717d}.license-modal-box .card{border:0;padding:0;margin:0}.license-modal-box h3{margin-top:0}.form-info-wrap{display:inline-flex;position:relative;vertical-align:middle;margin-left:6px}.form-info-button{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;padding:0;border:1px solid #126cf3;border-radius:50%;background:#fff;color:#126cf3;font:700 12px/1 Segoe UI,Arial,sans-serif;cursor:help}.form-info-button:focus-visible{outline:2px solid #126cf3;outline-offset:2px}.form-info-tooltip{position:absolute;left:50%;top:calc(100% + 9px);z-index:20;width:min(280px,75vw);padding:10px 12px;border-radius:6px;background:#20242a;color:#fff;font:400 12px/1.45 Segoe UI,Arial,sans-serif;box-shadow:0 3px 12px #0003;visibility:hidden;opacity:0;transform:translate(-50%,-3px);transition:opacity .15s ease,transform .15s ease;pointer-events:none}.form-info-wrap:hover .form-info-tooltip,.form-info-wrap:focus-within .form-info-tooltip{visibility:visible;opacity:1;transform:translate(-50%,0)}.manifest-pending{color:#8a5300;font-weight:600}";
     document.head.appendChild(style);
     const actionCard = document.createElement("section"); actionCard.className = "card";
     const manifestPending = {{ manifest_status.pending_count|tojson }};
@@ -27,6 +27,13 @@ document.addEventListener("DOMContentLoaded", function () {
     manifestForm.className = "card";
     manifestForm.innerHTML = '<h3>Publikasikan Manifest</h3><p class="note">Publikasikan hanya setelah ada pelanggan baru, pindah perangkat, perubahan edisi, pencabutan lisensi, atau pembaruan Syarat &amp; Ketentuan. Validasi rutin dilakukan otomatis oleh aplikasi BAYANA saat perangkat online; tidak perlu manifest bulanan.</p><p class="note">Repository: <code>{{ github_repository or "Belum dikonfigurasi" }}</code> &middot; GitHub CLI: <strong>{{ "Siap" if github_cli_ready else "Belum login" }}</strong></p><label>Versi Syarat & Ketentuan pada manifest</label><select name="terms_version">{% for item in terms_list %}<option value="{{ item.version }}" {% if item.version == terms_version %}selected{% endif %}>v{{ item.version }}</option>{% endfor %}</select><label>Lokasi private key PEM</label><input name="private_key_path" required placeholder="Contoh: F:\\LicenseKeys\\private\\license-soft-pc-private.pem"><label>Password private key</label><input type="password" name="private_key_password" required><label><input type="checkbox" name="confirmed" value="yes" required> Saya memahami manifest baru hanya diterbitkan saat status lisensi atau Terms berubah.</label><p><button type="submit">Publikasikan Manifest</button></p>';
     formsSection.appendChild(manifestForm);
+    formsSection.querySelectorAll('input[name="private_key_password"]').forEach(function (input) {
+      input.required = false;
+      const label = input.previousElementSibling;
+      if (label && label.tagName === "LABEL") {
+        label.textContent = "Password private key (opsional jika PEM tanpa enkripsi)";
+      }
+    });
     labels["/manifest/publish"] = "Publikasikan Manifest";
     let manifestActionButton = null;
     Array.from(formsSection.querySelectorAll("form.card")).forEach(function(form) {
@@ -40,6 +47,33 @@ document.addEventListener("DOMContentLoaded", function () {
       if (action === "/issue/activation") {
         const submit = form.querySelector('button[type="submit"]');
         if (submit) submit.textContent = "Terbitkan & Unduh JSON";
+      }
+      const formDescriptions = {
+        "/issue/activation": "Terbitkan lisensi baru untuk pelanggan, pilih Basic, Standard, atau Trial, lalu ikat lisensi ke Device ID. Gunakan Device ID yang sama untuk upgrade Trial.",
+        "/issue/renewal": "Perpanjang masa aktivasi tahunan atau pindahkan lisensi ke Device ID baru. Kosongkan tanggal akhir untuk memakai perpanjangan satu tahun otomatis.",
+        "/issue/correction": "Perbarui data lisensi yang sudah aktif, seperti edisi, perangkat, kontak, atau tanggal dukungan. Field yang dikosongkan akan mempertahankan data saat ini.",
+        "/issue/recovery": "Buat file recovery sekali pakai agar pelanggan dapat mengatur ulang password admin. Recovery terikat pada perangkat aktif dan tidak memperpanjang lisensi.",
+        "/manifest/publish": "Terbitkan manifest publik agar perubahan lisensi dan Terms dapat disinkronkan oleh aplikasi pelanggan saat online. Pilih versi Terms yang akan disertakan."
+      };
+      const heading = form.querySelector("h3");
+      const description = formDescriptions[action];
+      if (heading && description) {
+        const info = document.createElement("span");
+        info.className = "form-info-wrap";
+        const infoButton = document.createElement("button");
+        infoButton.type = "button";
+        infoButton.className = "form-info-button";
+        infoButton.textContent = "i";
+        infoButton.setAttribute("aria-label", "Informasi tentang " + heading.textContent);
+        const tooltip = document.createElement("span");
+        tooltip.className = "form-info-tooltip";
+        tooltip.id = "form-info-" + action.replace(/[^a-z0-9]+/gi, "-");
+        tooltip.setAttribute("role", "tooltip");
+        tooltip.textContent = description;
+        infoButton.setAttribute("aria-describedby", tooltip.id);
+        info.appendChild(infoButton);
+        info.appendChild(tooltip);
+        heading.appendChild(info);
       }
       const button = document.createElement("button"); button.type = "button"; button.textContent = labels[action] || form.querySelector("h3").textContent;
       const modal = document.createElement("div"); modal.className = "license-modal"; modal.hidden = true;

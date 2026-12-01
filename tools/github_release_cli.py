@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import shutil
+import json
+import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -24,6 +27,31 @@ def github_cli_ready():
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return False
     return True
+
+
+def latest_manifest_release(repository):
+    """Download the newest numbered manifest release and its signature."""
+    releases = json.loads(_run_gh([
+        "release", "list", "--repo", repository, "--limit", "100", "--json", "tagName",
+    ], timeout=30) or "[]")
+    candidates = []
+    for release in releases:
+        match = re.fullmatch(r"manifest-r(\d+)", str(release.get("tagName", "")))
+        if match:
+            candidates.append((int(match.group(1)), release["tagName"]))
+    if not candidates:
+        return None
+    _, tag = max(candidates)
+    with tempfile.TemporaryDirectory(prefix="license-manifest-") as temp_dir:
+        _run_gh([
+            "release", "download", tag, "--repo", repository,
+            "--pattern", "license-manifest.json", "--pattern", "license-manifest.sig",
+            "--dir", temp_dir,
+        ], timeout=60)
+        directory = Path(temp_dir)
+        manifest = json.loads((directory / "license-manifest.json").read_text(encoding="utf-8"))
+        signature = (directory / "license-manifest.sig").read_text(encoding="ascii").strip()
+    return tag, manifest, signature
 
 
 def publish_manifest(repository, tag, title, manifest_path, signature_path, extra_assets=None):

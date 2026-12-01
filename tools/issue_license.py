@@ -63,8 +63,10 @@ if args.support_until:
         raise SystemExit("Format tanggal dukungan harus YYYY-MM-DD.")
 args.output = prompt_required("File lisensi output", args.output or default_output(args.customer))
 
-password = getpass.getpass("Password private key: ").encode("utf-8")
-private_key = serialization.load_pem_private_key(Path(args.private_key).read_bytes(), password=password)
+password = getpass.getpass("Password private key (kosongkan jika PEM tanpa enkripsi): ")
+private_key = serialization.load_pem_private_key(
+    Path(args.private_key).read_bytes(), password=password.encode("utf-8") if password else None,
+)
 license_data = {
     "app_id": APP_ID, "license_id": f"ACS-{uuid.uuid4().hex[:10].upper()}",
     "customer_name": args.customer, "device_id": args.device_id.upper(), "issued_at": date.today().isoformat(),

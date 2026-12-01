@@ -21,8 +21,9 @@ from issuer_service import (
     get_active_customer_by_device, issue_correction, issue_manifest_token_refresh, issue_recovery, issue_renewal, list_customers,
     list_license_attachments, list_license_history, load_private_key, read_json, register_activation,
     safe_name, validate_activation, void_license, mark_manifest_published, manifest_publication_status,
+    verify_signed_license_manifest,
 )
-from tools.github_release_cli import github_cli_ready, publish_manifest
+from tools.github_release_cli import github_cli_ready, latest_manifest_release, publish_manifest
 from terms_document import (
     TERMS_VERSION, ensure_terms_archive, get_terms_archive, import_terms_text, list_terms_archives,
 )
@@ -489,8 +490,14 @@ def create_web_app(data_dir=None):
                     "lalu buka ulang License Soft."
                 )
             key = _private_key_from_form()
+            latest_release = latest_manifest_release(repository)
+            previous_manifest = None
+            if latest_release:
+                _, previous_manifest, previous_signature = latest_release
+                verify_signed_license_manifest(previous_manifest, previous_signature, archive_root)
             manifest, signature = build_signed_license_manifest(
-                key, archive_root, current_app.config["ISSUER_KEY_ID"], request.form.get("terms_version") or None,
+                key, archive_root, current_app.config["ISSUER_KEY_ID"],
+                request.form.get("terms_version") or None, previous_manifest=previous_manifest,
             )
             folder = archive_signed_license_manifest(archive_root, manifest, signature)
             tag = f"manifest-r{manifest['revision']:06d}"
